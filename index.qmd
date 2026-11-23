@@ -6,9 +6,9 @@ format:
         theme: [sketchy, navbar.scss, home-nav.scss]
 ---
 
-Hey! I'm a graduate student at Baruch College, persuing an MS in AI & Business Analytics, with a concentration in Operations & Decision Analytics.
+Hey! I'm a graduate student at Baruch College, pursuing an MS in AI & Business Analytics, with a concentration in Operations & Decision Analytics.
 
-I used to worked as manager and an IELTS instructor an educational center in Tashkent, Uzbekistan.
+I worked as a manager and IELTS instructor at an educational center in Tashkent, Uzbekistan.
 
 This site hosts my work for STA 9750 (Software Tools for Data Analysis).
 
@@ -18,4 +18,4 @@ This site hosts my work for STA 9750 (Software Tools for Data Analysis).
 #| include: false
 1+1
 ```
-Last Updated: `r format(Sys.time(), "%A %m %d, %Y at %H:%M%p")`
+Last Updated: `r format(Sys.time(), "%A, %B %d, %Y at %I:%M %p")`
