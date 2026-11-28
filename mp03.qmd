@@ -1,17 +1,797 @@
 ---
-title: "Mini-Project 03"
+title: "Where My People At? New Yorkers Born in Uzbekistan"
+author: "inafzl"
+resources:
+  - mp03-banner.png
+editor:
+  mode: source
 format:
-    html:
-        theme: [darkly, navbar.scss, coming-soon.scss]
+  html:
+    theme: [lux, navbar.scss, mp03-nav.scss]
+    css: mp03.css
+    toc: true
+    code-fold: true
+    code-summary: "Show code"
+execute:
+  warning: false
+  message: false
 ---
 
-::: {.coming-soon}
-<div class="cs-icon">🚧</div>
-<div class="cs-tag">Mini-Project 03</div>
+Did you know the most amount of immigrants in the US is located in New York [Migration Policy Institute](https://www.migrationpolicy.org/data-tool/us-immigrant-population-metropolitan-statistical-area)? And did you know that a little less than half of people born in Uzbekistan are located in New York too? Hey, everyone! My name is Fayzullo from Tashkent, Uzbekistan. I moved to NYC couple of months ago and still very new to this city. But you dont really know the joy I felt once i found Uzbek bread in one of my local deli shops. To my wonder I was told that many Uzbek people live in the very district i live in (Bensonhurst). And the question I gave to myself was: How many people born in Uzbekistan live in US and how many of them are in NYC exactly. Well, I have estimated this in my report... at least tried to. In this report i counted the number of people born in Uzbekistan and live in NYC with the data taken from the U.S. Census Bureau's American Community Survey 2020–2024 (5-year estimates), NYC PLUTO and NYC Planning's neighborhood boundaries, answered to 10 main questions, and came up with an atlas map that shows the most Uzbek-populated parts of NYC
 
-# In Production
+# Data Acquisition
 
-This project is currently being built. Check back soon.
+```{r}
+#| label: setup
 
-Use the menu at the top to visit the other projects.
+library(tidyverse)
+library(tidycensus)
+library(sf)
+library(glue)
+library(httr2)
+library(gt)
+library(scales)
+library(ggiraph)
+library(patchwork)
+
+DATA_DIR <- file.path("data", "mp03")
+dir.create(DATA_DIR, showWarnings = FALSE, recursive = TRUE)
+
+ACS_YEAR <- 2024
+GROUP_VARS <- c(total = "B01003_001", uzb = "B05006_066")
+NYC_COUNTIES <- c("Bronx", "Kings", "New York", "Queens", "Richmond")
+```
+
+## Task 1: CBSA Populations
+
+```{r}
+#| label: task1-cbsa
+get_cbsa_pop <- function(year = ACS_YEAR) {
+  path <- file.path(DATA_DIR, glue("cbsa_pop_acs5_{year}.csv"))
+  if (!file.exists(path)) {
+    get_acs(
+      geography = "cbsa", variables = GROUP_VARS,
+      year = year, survey = "acs5", output = "wide"
+    ) |>
+      write_csv(path)
+  }
+  read_csv(path, col_types = cols(GEOID = col_character()))
+}
+
+CBSA_POP <- get_cbsa_pop()
+```
+
+## Task 2: NYC Tract Populations
+
+```{r}
+#| label: task2-tracts
+get_nyc_tracts <- function(year = ACS_YEAR) {
+  path <- file.path(DATA_DIR, glue("nyc_tracts_acs5_{year}.shp"))
+  if (!file.exists(path)) {
+    get_acs(
+      geography = "tract", state = "NY", county = NYC_COUNTIES,
+      variables = GROUP_VARS, year = year, survey = "acs5",
+      output = "wide", geometry = TRUE
+    ) |>
+      st_write(path, quiet = TRUE)
+  }
+  st_read(path, quiet = TRUE)
+}
+
+NYC_TRACTS <- get_nyc_tracts()
+```
+
+## Task 3: NYC Neighborhood Tabulation Areas
+
+```{r}
+#| label: task3-nta
+NTA_URL <- paste0(
+  "https://s-media.nyc.gov/agencies/dcp/assets/files/zip/data-tools/",
+  "bytes/neighborhood-tabulation-areas/nynta2020_26d.zip"
+)
+
+load_nyc_nta <- function(url = NTA_URL) {
+  zip_path <- file.path(DATA_DIR, "nynta2020.zip")
+  shp_dir <- file.path(DATA_DIR, "nynta2020")
+  if (!file.exists(zip_path)) {
+    download.file(url, zip_path, mode = "wb")
+  }
+  if (!dir.exists(shp_dir)) {
+    unzip(zip_path, exdir = shp_dir)
+  }
+  shp <- list.files(shp_dir,
+    pattern = "\\.shp$",
+    recursive = TRUE, full.names = TRUE
+  )[1]
+  st_read(shp, quiet = TRUE) |>
+    select(any_of(c("NTA2020", "NTAName", "BoroName", "NTAType")))
+}
+
+NYC_NTA <- load_nyc_nta()
+```
+
+## Task 4: Tracts to NTAs
+
+```{r}
+#| label: task4-tract-to-nta
+NY_CRS <- 2263 # NY State Plane (feet), better for spatial joins
+
+TRACTS_PROJ <- NYC_TRACTS |>
+  filter(!st_is_empty(geometry)) |>
+  st_transform(NY_CRS)
+
+NTA_PROJ <- st_transform(NYC_NTA, NY_CRS)
+
+NTA_POP <- TRACTS_PROJ |>
+  st_join(NTA_PROJ, largest = TRUE) |>
+  st_drop_geometry() |>
+  group_by(NTA2020) |>
+  summarize(
+    total = sum(totalE, na.rm = TRUE),
+    uzb = sum(uzbE, na.rm = TRUE),
+    uzb_moe = moe_sum(uzbM, uzbE, na.rm = TRUE)
+  )
+
+NYC_NTA_POP <- NTA_PROJ |>
+  left_join(NTA_POP, by = "NTA2020")
+```
+
+## Task 5: PLUTO
+
+```{r}
+#| label: task5-pluto
+PLUTO_URL <- "https://data.cityofnewyork.us/resource/64uk-42ks.csv"
+PLUTO_COLS <- c(
+  "bbl", "borough", "bct2020", "landuse", "unitsres", "resarea",
+  "officearea", "comarea", "bldgarea", "numfloors"
+)
+PAGE_DIR <- file.path(DATA_DIR, "pluto_pages")
+
+get_pluto_page <- function(offset, page_size) {
+  page_path <- file.path(PAGE_DIR, sprintf("pluto_%07d.csv", offset))
+  if (!file.exists(page_path)) {
+    request(PLUTO_URL) |>
+      req_url_query(
+        `$select` = paste(PLUTO_COLS, collapse = ","),
+        `$order` = "bbl",
+        `$limit` = page_size,
+        `$offset` = offset
+      ) |>
+      req_retry(max_tries = 5) |>
+      req_timeout(300) |>
+      req_perform() |>
+      resp_body_string() |>
+      I() |>
+      read_csv(col_types = cols(.default = col_character())) |>
+      write_csv(page_path)
+  }
+  read_csv(page_path, col_types = cols(.default = col_character()))
+}
+
+get_pluto <- function(page_size = 50000L) {
+  path <- file.path(DATA_DIR, "pluto.csv")
+  if (!file.exists(path)) {
+    dir.create(PAGE_DIR, showWarnings = FALSE, recursive = TRUE)
+    pages <- list()
+    offset <- 0L
+    n_rows <- 0L
+    repeat {
+      page <- get_pluto_page(offset, page_size)
+      if (nrow(page) == 0) break
+      pages[[length(pages) + 1]] <- page
+      offset <- offset + page_size
+      n_rows <- n_rows + nrow(page)
+      message(glue("Downloaded {format(n_rows, big.mark = ',')} rows so far"))
+    }
+    bind_rows(pages) |>
+      write_csv(path)
+  }
+  read_csv(path, col_types = cols(
+    bbl = col_character(), bct2020 = col_character()
+  ))
+}
+
+PLUTO <- get_pluto()
+```
+
+# Exploratory Analysis
+
+```{r}
+#| label: task6-link
+BORO_FIPS <- c("1" = "061", "2" = "005", "3" = "047", "4" = "081", "5" = "085")
+
+TRACT_NTA <- TRACTS_PROJ |>
+  st_join(NTA_PROJ, largest = TRUE) |>
+  st_drop_geometry() |>
+  select(GEOID, NTA2020, NTAName, BoroName)
+
+PLUTO_TRACT <- PLUTO |>
+  filter(!is.na(bct2020)) |>
+  mutate(GEOID = paste0(
+    "36", BORO_FIPS[str_sub(bct2020, 1, 1)], str_sub(bct2020, 2, 7)
+  )) |>
+  left_join(TRACT_NTA, by = "GEOID")
+
+TRACT_BLDG <- PLUTO_TRACT |>
+  group_by(GEOID) |>
+  summarize(
+    office = sum(officearea, na.rm = TRUE),
+    units = sum(unitsres, na.rm = TRUE),
+    resarea = sum(resarea, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  inner_join(st_drop_geometry(NYC_TRACTS), by = "GEOID") |>
+  left_join(TRACT_NTA |> select(-NTA2020), by = "GEOID") |>
+  mutate(NAME = str_replace(NAME, "Census Tract ([^;]+);.*", "Tract \\1"))
+```
+
+### Question 1: Which tract has the most office floor area?
+
+```{r}
+#| label: q1-office
+TOP_OFFICE <- TRACT_BLDG |>
+  slice_max(office, n = 1)
+
+TRACT_BLDG |>
+  slice_max(office, n = 5) |>
+  select(NAME, NTAName, BoroName, office) |>
+  gt() |>
+  cols_label(
+    NAME = "Census tract", NTAName = "Neighborhood",
+    BoroName = "Borough", office = "Office floor area (sq ft)"
+  ) |>
+  fmt_number(office, decimals = 0) |>
+  tab_header(title = "NYC census tracts with the most office space") |>
+  tab_source_note("Source: NYC PLUTO (NYC OpenData)")
+```
+**Answer:** The answer is almost even without any measurements that Manhattan is concentration for most the skyscrappers in New York. But still the calculations show that Tract 9 in FiDi has the most office floor area. It is the largest area of all with about millions	`r number(TOP_OFFICE$office / 1e6, accuracy = 0.1)` million sq ft.. And also it is worth-mentioning that 5 of the top 5 tracts are in FiDi or Midtown.
+
+
+### Question 2: Which neighborhood has the most homes?
+
+```{r}
+#| label: q2-units
+NTA_UNITS <- PLUTO_TRACT |>
+  filter(!is.na(NTAName)) |>
+  group_by(NTAName, BoroName) |>
+  summarize(units = sum(unitsres, na.rm = TRUE), .groups = "drop")
+
+TOP_UNITS <- NTA_UNITS |>
+  slice_max(units, n = 1)
+
+TOP5_MANHATTAN <- NTA_UNITS |>
+  slice_max(units, n = 5) |>
+  summarize(n = sum(BoroName == "Manhattan")) |>
+  pull(n)
+
+NTA_UNITS |>
+  slice_max(units, n = 5) |>
+  gt() |>
+  cols_label(
+    NTAName = "Neighborhood", BoroName = "Borough",
+    units = "Residential units"
+  ) |>
+  fmt_number(units, decimals = 0) |>
+  tab_header(title = "NYC neighborhoods with the most homes") |>
+  tab_source_note("Source: NYC PLUTO (NYC OpenData)")
+```
+
+**Answer:** The calculations show that Manhattan's Upper East Side-Lenox Hill-Roosevelt Island has the most residential units (`r comma(TOP_UNITS$units)`). Top areas with the most amount of homes are concentrated in Manhattan too, which is self-explanatory giving the fact that the borough has the most tall apartment buildings.
+
+### Question 3: Which tract has the highest population density per residential square foot, and does the answer change if you measure per residential unit?
+
+```{r}
+#| label: q3-density
+DENSITY <- TRACT_BLDG |>
+  filter(units >= 100, resarea > 0, totalE > 0) |>
+  mutate(
+    per_1k_sqft = totalE / resarea * 1000,
+    per_unit = totalE / units
+  )
+
+TOP_SQFT <- DENSITY |>
+  slice_max(per_1k_sqft, n = 1)
+
+TOP_UNIT <- DENSITY |>
+  slice_max(per_unit, n = 1)
+
+density_table <- function(col, label, title) {
+  DENSITY |>
+    slice_max(.data[[col]], n = 5) |>
+    select(NAME, NTAName, BoroName, all_of(col)) |>
+    gt() |>
+    cols_label(.list = c(
+      list(NAME = "Census tract", NTAName = "Neighborhood", BoroName = "Borough"),
+      setNames(list(label), col)
+    )) |>
+    fmt_number(all_of(col), decimals = 2) |>
+    tab_header(title = title) |>
+    tab_source_note("Source: ACS 2020-2024 5-year (B01003); NYC PLUTO")
+}
+
+density_table(
+  "per_1k_sqft", "Residents per 1,000 sq ft",
+  "Most residents per residential square foot"
+)
+density_table(
+  "per_unit", "Residents per home",
+  "Most residents per residential unit"
+)
+```
+
+```{r}
+#| label: q3-check-housing
+get_nyc_housing <- function(year = ACS_YEAR) {
+  path <- file.path(DATA_DIR, glue("nyc_housing_acs5_{year}.csv"))
+  if (!file.exists(path)) {
+    get_acs(
+      geography = "tract", state = "NY", county = NYC_COUNTIES,
+      variables = c(hu = "B25001_001"), year = year,
+      survey = "acs5", output = "wide"
+    ) |>
+      write_csv(path)
+  }
+  read_csv(path, col_types = cols(GEOID = col_character()))
+}
+
+NYC_HOUSING <- get_nyc_housing()
+
+DENSITY_CHECK <- DENSITY |>
+  slice_max(per_unit, n = 5) |>
+  left_join(NYC_HOUSING |> select(GEOID, huE), by = "GEOID") |>
+  mutate(per_census_unit = totalE / huE)
+
+COOP_CENSUS <- DENSITY_CHECK |>
+  filter(GEOID == TOP_UNIT$GEOID) |>
+  pull(per_census_unit)
+
+STILL_HIGH <- DENSITY_CHECK |>
+  slice_max(per_census_unit, n = 1)
+
+DENSITY_CHECK |>
+  select(NAME, NTAName, per_unit, per_census_unit) |>
+  gt() |>
+  cols_label(
+    NAME = "Census tract", NTAName = "Neighborhood",
+    per_unit = "Residents per home (PLUTO)",
+    per_census_unit = "Residents per home (Census)"
+  ) |>
+  fmt_number(c(per_unit, per_census_unit), decimals = 2) |>
+  tab_header(
+    title = "Checking the densest tracts against Census housing counts"
+  ) |>
+  tab_source_note("Source: ACS 2020-2024 5-year (B01003, B25001); NYC PLUTO")
+```
+
+
+**Answer:** Co-op City (`r TOP_SQFT$NAME`) has the highest population density per 1000 square foot (`r number(TOP_SQFT$per_1k_sqft, accuracy = 0.1)`). And the answer doesn't change when density counted per residential unit (the number is `r number(TOP_UNIT$per_unit, accuracy = 0.1)`). The rest of the list is different for per home. But the thing to watch out for the analysis is that about 21 people per home is impossible because a typical NYC household has roughly 2–3 people. The possible reason is that Co-op City is one giant housing complex which is located on a few huge tax lots, and PLUTO assigns each lot to one tract. So the tract gets people when their homes are counted in neighbouring tract. That's the artifact of artifact of joining two datasets with different boundaries but not real life thing. So I went further by checking it through Census. It showed Co-op City is tract at `r number(STILL_HIGH$per_census_unit, accuracy = 0.01)` people per home and can be stated as a normal household
+
+
+### Question 4: Which five metro areas outside NYC have the largest share of your group?
+
+```{r}
+#| label: q4-metro-share
+CBSA_SHARE <- CBSA_POP |>
+  filter(str_detect(NAME, "Metro Area"), !is.na(uzbE), uzbE > 0) |>
+  mutate(
+    NAME = str_remove(NAME, " Metro Area"),
+    share = uzbE / totalE,
+    cv = (uzbM / 1.645) / uzbE
+  )
+
+CBSA_SHARE |>
+  filter(GEOID != "35620", cv <= 0.4) |>
+  slice_max(share, n = 5) |>
+  select(NAME, uzbE, uzbM, totalE, share) |>
+  gt() |>
+  cols_label(
+    NAME = "Metro area", uzbE = "Born in Uzbekistan", uzbM = "± Margin",
+    totalE = "Total population", share = "Share"
+  ) |>
+  fmt_number(c(uzbE, uzbM, totalE), decimals = 0) |>
+  fmt_percent(share, decimals = 2) |>
+  tab_header(
+    title = "Metro areas outside NYC with the largest Uzbekistan-born share"
+  ) |>
+  tab_source_note("Source: ACS 2020-2024 5-year (B05006_066, B01003_001)") |>
+  tab_source_note("Only metro areas with reliable estimates (CV ≤ 40%) are shown.")
+  Q4_TOP <- CBSA_SHARE |>
+  filter(GEOID != "35620", cv <= 0.4) |>
+  slice_max(share, n = 5)
+
+N_OHIO <- sum(str_detect(Q4_TOP$NAME, "OH"))
+
+N_UNRELIABLE <- CBSA_SHARE |>
+  filter(GEOID != "35620", cv > 0.4, share > max(Q4_TOP$share)) |>
+  nrow()
+```
+**Answer:** The table above shows the top 5 metros outside New York where people born in Uzbekistan live (sorted by share). And Dayton-Kettering-Beavercreek, Ohio has the biggest share out of all them (`r percent(Q4_TOP$share[1], accuracy = 0.01)`). Actually it is fair to mention that 3 of 5 in the list is in Ohio.
+
+### Question 5: At a moderate level of detail, describe the ancestry distribution in a large non-NYC city.
+```{r}
+#| label: q5-philadelphia
+#| fig-width: 8
+#| fig-height: 8
+get_county_tracts <- function(state, county, label, year = ACS_YEAR) {
+  path <- file.path(DATA_DIR, glue("{label}_tracts_acs5_{year}.shp"))
+  if (!file.exists(path)) {
+    get_acs(
+      geography = "tract", state = state, county = county,
+      variables = GROUP_VARS, year = year, survey = "acs5",
+      output = "wide", geometry = TRUE
+    ) |>
+      st_write(path, quiet = TRUE)
+  }
+  st_read(path, quiet = TRUE)
+}
+
+PHILLY_TRACTS <- get_county_tracts("PA", "Philadelphia", "philly")
+
+PHILLY_TOTAL <- sum(PHILLY_TRACTS$uzbE, na.rm = TRUE)
+
+PHILLY_TOP10_PCT <- PHILLY_TRACTS |>
+  st_drop_geometry() |>
+  slice_max(uzbE, n = 10, with_ties = FALSE) |>
+  summarize(pct = sum(uzbE) / PHILLY_TOTAL) |>
+  pull(pct)
+
+ggplot(PHILLY_TRACTS) +
+  geom_sf(aes(fill = uzbE), color = "white", linewidth = 0.05) +
+  scale_fill_viridis_c(
+    option = "mako", direction = -1, labels = comma,
+    name = "Born in\nUzbekistan"
+  ) +
+  labs(
+    title = "Philadelphia's Uzbekistan-born residents by census tract",
+    subtitle = "City of Philadelphia (Philadelphia County), PA",
+    caption = "Source: ACS 2020-2024 5-year (B05006_066)"
+  ) +
+  theme_void(base_size = 12) +
+  theme(plot.title.position = "plot")
+```
+**Answer:** Large non-NYC city with most population of people born in Uzbekistan is Philadelphia. It's the metrometropolitan area with the second-most Uzbekistan-born residents after New York (see question 6). There are `r comma(PHILLY_TOTAL)` people in the city. The map above shows a clear cluster in Northern part of Philadelphia, while most of the city is near zero. The share of the city's Uzbekistan-born residents who live in just 10 tracts is pretty high (The share `r percent(PHILLY_TOP10_PCT, accuracy = 1)`). Philadelphia has one main cluster, while New York which has two clusters (Queens around Forest Hills and southern Brooklyn).
+
+### Question 6: What share of all US residents in your group live in NY and in other major metro areas?
+
+```{r}
+#| label: q6-us-share
+#| fig-width: 9
+#| fig-height: 5.5
+
+get_us_pop <- function(year = ACS_YEAR) {
+  path <- file.path(DATA_DIR, glue("us_pop_acs5_{year}.csv"))
+  if (!file.exists(path)) {
+    get_acs(
+      geography = "us", variables = GROUP_VARS,
+      year = year, survey = "acs5", output = "wide"
+    ) |>
+      write_csv(path)
+  }
+  read_csv(path, col_types = cols(GEOID = col_character()))
+}
+
+US_UZB <- get_us_pop()$uzbE
+
+TOP_METROS <- CBSA_SHARE |>
+  mutate(pct_of_us = uzbE / US_UZB) |>
+  slice_max(uzbE, n = 10)
+
+NYC_PCT <- TOP_METROS |>
+  filter(GEOID == "35620") |>
+  pull(pct_of_us)
+
+TOP10_PCT <- sum(TOP_METROS$pct_of_us)
+
+NY_VS_SECOND <- TOP_METROS$pct_of_us[1] / TOP_METROS$pct_of_us[2]
+
+PHILLY_PCT <- TOP_METROS |>
+  filter(str_detect(NAME, "Philadelphia")) |>
+  pull(pct_of_us)
+
+ggplot(TOP_METROS, aes(x = pct_of_us, y = fct_reorder(NAME, pct_of_us))) +
+  geom_col(fill = "#1EB980") +
+  geom_text(aes(label = percent(pct_of_us, accuracy = 0.1)),
+    hjust = -0.15, size = 3.5
+  ) +
+  scale_x_continuous(
+    labels = percent, expand = expansion(mult = c(0, 0.12))
+  ) +
+  labs(
+    title = "Where America's Uzbekistan-born residents live",
+    subtitle = "Share of all U.S. residents born in Uzbekistan, top 10 metro areas",
+    x = NULL, y = NULL,
+    caption = "Source: ACS 2020-2024 5-year (B05006_066)"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title.position = "plot",
+    panel.grid.major.y = element_blank()
+  )
+```
+**Answer:** The chart above shows that The New York metropolitan area has nearly half of the all Uzbekistan-born people in the US (`r percent(NYC_PCT, accuracy = 0.1)`). The list is followed by Philly with `r percent(PHILLY_PCT, accuracy = 0.1)` and rest being less than 5%.
+
+
+### Question 7: Is the relationship between population and housing units (or area) across NYC tracts roughly linear?
+```{r}
+#| label: q7-linear
+Q7_DATA <- TRACT_BLDG |>
+  filter(units > 0, totalE > 0)
+
+Q7_COR <- cor(Q7_DATA$units, Q7_DATA$totalE)
+
+ggplot(Q7_DATA, aes(x = units, y = totalE)) +
+  geom_point(alpha = 0.25, color = "#1EB980") +
+    geom_smooth(method = "lm", formula = y ~ x, se = FALSE, color = "grey30") +
+  geom_smooth(method = "loess", formula = y ~ x, se = FALSE, color = "#E6A819") +
+  scale_x_continuous(labels = comma) +
+  scale_y_continuous(labels = comma) +
+  labs(
+    title = "More homes, more people, but not perfectly in a straight line",
+    subtitle = "Each dot is a NYC census tract. Gray: straight-line fit; gold: flexible fit",
+    x = "Residential units (PLUTO)", y = "Residents (ACS)",
+    caption = "Source: ACS 2020-2024 5-year; NYC PLUTO"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title.position = "plot")
+```
+**Answer:** Correlation between population and housing units across NYC tracts is roughly linear. (`r round(Q7_COR, 2)`). It is roughly linear for typical tracts, but not at the high end. 
+
+
+### Question 8: Which NTAs have the tallest buildings? (Use numfloors as a height proxy.)
+
+```{r}
+#| label: q8-tallest
+Q8_DATA <- PLUTO_TRACT |>
+  filter(!is.na(NTAName), numfloors > 0) |>
+  group_by(NTAName, BoroName) |>
+  summarize(
+    tallest = max(numfloors),
+    n_40plus = sum(numfloors >= 40),
+    avg_floors = mean(numfloors),
+    .groups = "drop"
+  )
+
+TOP_TALL <- Q8_DATA |>
+  slice_max(n_40plus, n = 1)
+
+TALLEST_ONE <- Q8_DATA |>
+  slice_max(tallest, n = 1)
+
+N_OUTSIDE_MANH <- Q8_DATA |>
+  slice_max(n_40plus, n = 10) |>
+  summarize(n = sum(BoroName != "Manhattan")) |>
+  pull(n)
+
+Q8_DATA |>
+  slice_max(n_40plus, n = 10) |>
+  gt() |>
+  cols_label(
+    NTAName = "Neighborhood", BoroName = "Borough",
+    tallest = "Tallest (floors)", n_40plus = "Buildings 40+ floors",
+    avg_floors = "Average floors"
+  ) |>
+  fmt_number(tallest, decimals = 0) |>
+  fmt_number(avg_floors, decimals = 1) |>
+  tab_header(title = "NYC neighborhoods with the tallest buildings") |>
+  tab_source_note(
+    "Source: NYC PLUTO; number of floors used as a proxy for height"
+  )
+```
+**Answer:** The analysis also includes the NYC neighborhoods with the most amount of the tallest buildings in it. The most amount of 40+ floor buildings is in Midtown-Times Square in Manhattan with `r TOP_TALL$n_40plus` 40+ floor buildings. You can also see the 8 out of 10 neighbourhoods are located in Manhattan. It is also worth-mentioning that the neighborhood with the tallest building by floors is in Financial District-Battery Park City (`r TALLEST_ONE$tallest` floors). 
+
+
+
+### Question 9: Visualize how population density varies across NYC.
+```{r}
+#| label: q9-density-map
+#| fig-width: 8
+#| fig-height: 8
+SQFT_PER_SQMI <- 27878400
+
+NYC_DENSITY <- TRACTS_PROJ |>
+  mutate(
+    sq_mi = as.numeric(st_area(geometry)) / SQFT_PER_SQMI,
+    density = if_else(totalE > 0, totalE / sq_mi, NA_real_)
+  )
+
+ggplot(NYC_DENSITY) +
+  geom_sf(aes(fill = density), color = NA) +
+  scale_fill_viridis_c(
+    option = "magma", direction = -1, trans = "log10",
+    limits = c(1000, 150000), oob = squish, labels = comma,
+    name = "People per\nsquare mile", na.value = "grey90"
+  ) +
+  labs(
+    title = "How crowded is each corner of New York City?",
+    subtitle = "Residents per square mile by census tract (log scale)",
+    caption = "Source: ACS 2020-2024 5-year (B01003)"
+  ) +
+  theme_void(base_size = 12)
+```
+**Answer:** The densest (darkest) parts are most of Manhattan, especially the Upper East and West Sides, Harlem and Washington Heights; the South and West Bronx; central Brooklyn; and a dark pocket in northwest Queens. The least dense (lightest) are Staten Island, the eastern edges of Queens, and the area around Jamaica Bay, places with more houses than apartment buildings. The gray parts of the map have no residents at all. They are parks (Central Park is clearly visible), airports and cemeteries.
+
+### Question 10: How many New Yorkers live in areas that are primarily commercial? (This question is open-ended.)
+```{r}
+#| label: q10-commercial
+NYC_TOTAL_POP <- sum(NYC_TRACTS$totalE, na.rm = TRUE)
+
+COMMERCIAL <- PLUTO_TRACT |>
+  group_by(GEOID) |>
+  summarize(
+    com = sum(comarea, na.rm = TRUE),
+    res = sum(resarea, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  filter(com + res > 0) |>
+  mutate(com_share = com / (com + res)) |>
+  inner_join(
+    st_drop_geometry(NYC_TRACTS) |> select(GEOID, totalE),
+    by = "GEOID"
+  )
+
+COMMERCIAL_50 <- sum(
+  COMMERCIAL$totalE[COMMERCIAL$com_share > 0.5],
+  na.rm = TRUE
+)
+
+tibble(threshold = c(0.5, 0.6, 0.75)) |>
+  mutate(
+    tracts = map_int(threshold, \(t) sum(COMMERCIAL$com_share > t)),
+    residents = map_dbl(
+      threshold,
+      \(t) sum(COMMERCIAL$totalE[COMMERCIAL$com_share > t], na.rm = TRUE)
+    ),
+    pct_nyc = residents / NYC_TOTAL_POP
+  ) |>
+  gt() |>
+  cols_align("center", threshold) |>
+  cols_label(
+    threshold = "Commercial share of floor area above",
+    tracts = "Census tracts",
+    residents = "Residents",
+    pct_nyc = "Share of NYC"
+  ) |>
+  fmt_percent(threshold, decimals = 0) |>
+  fmt_number(c(tracts, residents), decimals = 0) |>
+  fmt_percent(pct_nyc, decimals = 1) |>
+  tab_header(title = "How many New Yorkers live in mostly commercial areas?") |>
+  tab_source_note("Source: NYC PLUTO (comarea, resarea); ACS 2020-2024 5-year")
+```
+**Answer:** The number of New Yorkers who live in areas that are primarily commercial is `r comma(COMMERCIAL_50)` people considering primarily as  above 50% of the commercial floor space as a share of commercial plus residential floor space in each tract. If the definition of primary changes, then the answer changes too as stated in the table above.
+
+# Atlas Entry
+
+```{r}
+#| label: atlas-maps
+#| fig-width: 10
+#| fig-height: 10
+ATLAS <- NYC_NTA_POP |>
+  mutate(
+    share = if_else(total > 0, uzb / total, NA_real_),
+    tip = glue(
+      "{NTAName}, {BoroName}\n",
+      "Born in Uzbekistan: {comma(uzb)} (± {comma(round(uzb_moe))})\n",
+      "Share of residents: {percent(share, accuracy = 0.1)}"
+    )
+  )
+
+NYC_UZB_TOTAL <- sum(ATLAS$uzb, na.rm = TRUE)
+
+BROOKLYN_PCT <- sum(ATLAS$uzb[ATLAS$BoroName == "Brooklyn"], na.rm = TRUE) /
+  NYC_UZB_TOTAL
+
+TOP_NTA <- ATLAS |>
+  st_drop_geometry() |>
+  slice_max(uzb, n = 1)
+
+map_theme <- theme_void(base_size = 11) +
+  theme(
+    plot.title = element_text(hjust = 0.5),
+    legend.position = "bottom",
+    legend.key.width = unit(1.5, "cm"),
+    legend.key.height = unit(0.3, "cm")
+  )
+
+map_count <- ggplot(ATLAS) +
+  geom_sf_interactive(
+    aes(fill = uzb, tooltip = tip, data_id = NTA2020),
+    color = "white", linewidth = 0.1
+  ) +
+  scale_fill_viridis_c(
+    option = "mako", direction = -1, labels = comma,
+    name = "People", trans = "sqrt"
+  ) +
+  labs(title = "How many were born in Uzbekistan") +
+  map_theme
+
+map_share <- ggplot(ATLAS) +
+  geom_sf_interactive(
+    aes(fill = share, tooltip = tip, data_id = NTA2020),
+    color = "white", linewidth = 0.1
+  ) +
+  scale_fill_viridis_c(
+    option = "mako", direction = -1, labels = percent,
+    name = "Share", na.value = "grey90", trans = "sqrt"
+  ) +
+  labs(title = "What share of residents they are") +
+  map_theme
+
+bar_top <- ATLAS |>
+  st_drop_geometry() |>
+  slice_max(uzb, n = 10) |>
+  ggplot(aes(x = uzb, y = fct_reorder(NTAName, uzb))) +
+  geom_col_interactive(
+    aes(tooltip = tip, data_id = NTA2020),
+    fill = "#1EB980"
+  ) +
+  geom_errorbar(
+    aes(xmin = pmax(uzb - uzb_moe, 0), xmax = uzb + uzb_moe),
+    width = 0.3, color = "grey40"
+  ) +
+  scale_x_continuous(labels = comma) +
+  scale_y_discrete(labels = label_wrap(25)) +
+  labs(
+    title = "Top 10 neighborhoods",
+    x = "Born in Uzbekistan (bars show margin of error)", y = NULL
+  ) +
+  theme_minimal(base_size = 11)
+
+girafe(
+  ggobj = (map_count | map_share) / free(bar_top) +
+    plot_layout(heights = c(1.3, 1)) +
+    plot_annotation(
+      title = "Uzbekistan-born New Yorkers by neighborhood",
+      caption = paste(
+        "Source: ACS 2020-2024 5-year (B05006_066);",
+        "NYC Planning NTAs. Hover to explore."
+      ),
+      theme = theme(plot.title = element_text(size = 16, hjust = 0.5))
+    ),
+  width_svg = 10, height_svg = 10,
+  options = list(
+    opts_hover(css = "fill:#E6A819;stroke:black;stroke-width:1px;"),
+    opts_hover_inv(css = "opacity:0.35;"),
+    opts_tooltip(css = paste0(
+      "background:white;color:black;padding:6px;border-radius:4px;",
+      "font-family:sans-serif;font-size:13px;"
+    ))
+  )
+)
+```
+
+
+One Friday night, I was walking to the barbershop named "Tashkent Barbershop", which I came across online by chance. On the way to it, I encountered a couple of groups speaking the Uzbek language. To my surprise, I saw an Uzbek shop called "Ozbekiston". Later, when talking to a shop assistant in there, I was told that many Uzbekistan-born people live in Bensonhurst, the very place where I live in.
+
+One of the first people born in Uzbekistan who came to the USA were Bukharian Jews at the beginning of the 20th century. But the major immigration started in the 1960s and 1970s. The break of the Soviet Union borders after 1985 brought a huge wave of Bukharian Jews to the New York City's Queens borough, to the neighborhoods of Forest Hills, Kew Gardens, and Rego Park to be precise. ([RFE/RL](https://www.rferl.org/a/1096232.html)). It is estimated that out of all 300,000 Bukharian Jews, most settled in Israel, whereas the second-biggest proportion of them (around 50,000) came to the Queens neighborhoods of Rego Park and Forest Hills. Later, they got the area the nickname Queensistan. ([IBTimes](https://ibtimes.com/central-asian-jews-rebuild-homeland-ny-enclave-338466)).
+
+Later on (after 2000), another wave of Uzbekistan-born people arrived in the USA via the Diversity Immigrant Visa Program (DV Program) or Green Card Lottery. ([Columbia journal article](https://journals.library.columbia.edu/index.php/gsjp/article/download/10308/5526/28561)). In fact, in 2023, Uzbekistan was among the top three countries for DV recipients. Its number counted around 5,511 people, which was just behind Egypt (5,529) and Algeria (5,526). ([George Mason University](https://iir.gmu.edu/immigrant-stories-overview/central-asia/uzbekistan-interview-with-samandar-hamroev)).
+
+Those who were able to settle in New York brought a piece of home with them too, filling the neighborhoods where they settled with their culture (stores, shops, food, etc.). A 2020s [Brooklyn Magazine](https://www.bkmag.com/?p=85432) profile of an Uzbek restaurant says its owners are group of the new wave of Uzbek immigrants. They settled in Southern parts of Brooklyn, mixing up with the existing Russian population in neighborhoods like Bensonhurst, Sheepshead Bay, and Brighton Beach. Their first restaurant opened in 2023, right on the border of Gravesend and Bensonhurst.
+
+Indeed, the analysis that was done in this report shows that Bensonhurst, Brighton Beach, Gravesend, and other neighborhoods in southern Brooklyn form one huge cluster in Brooklyn (accounting for `r percent(BROOKLYN_PCT, accuracy = 1)` of the `r comma(NYC_UZB_TOTAL)` Uzbekistan-born people in New York City). If you look at the interactive map above, you can see the very cluster we are talking about right now. And the Queens cluster is visible too, with Forest Hills being #1 with the most amount of population of Uzbekistan-born people. But, of course, New York isn't the only place where Uzbekistan-born people are concentrated. There are other spots like Philadelphia (`r percent(PHILLY_PCT, accuracy = 0.1)`) and Dayton, Ohio.
+
+As I was walking back from the barbershop after getting a fresh haircut from a nice barber who was also from Uzbekistan, by the way, I realized New York is indeed a multicultural city. All in all, I was pleasantly surprised to learn that nearly half of the Uzbekistan-born people in the US (`r percent(NYC_PCT, accuracy = 0.1)`) live in New York. And I also felt less homesick at that exact moment.
+
+So yeah, come and visit New York with all its magic and Brooklyn for its fresh bread, plov, kebabs, and simple Uzbek hospitality.
+
+To finish the article watch the travel video about Uzbekistan itself to grasp the understanding of what this county is.
+
+::: {.video-frame}
+{{< video https://youtu.be/vQVwkyn3-F8 >}}
 :::
+
+::: {.video-link}
+[▶ Watch on YouTube](https://youtu.be/vQVwkyn3-F8)
+:::
+
+::: {.callout-note title="AI Usage Statement" collapse="true"}
+AI tools were used to write the R code (downloading, cleaning, tables, maps, the interactive figure), fixing errors, finding sources, and checking facts and numbers.
+:::
+
+------------------------------------------------------------------------
+
+This work ©2026 by inafzl was initially prepared as a Mini-Project for
+STA 9750 at Baruch College. More details about this course can be found at
+[the course site](https://michael-weylandt.com/STA9750) and instructions for
+this assignment can be found at
+[MP #03](https://michael-weylandt.com/STA9750/mini/mini03.html)

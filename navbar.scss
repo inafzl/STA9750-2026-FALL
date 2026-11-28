@@ -74,6 +74,32 @@
   color: var(--nav-accent) !important;
 }
 
+/* site name on two lines: "STA 9750" big, "Submission Material" small below.
+   The first line comes from navbar: title in _quarto.yml;
+   the second line is added here. */
+.navbar .navbar-brand-container,
+.navbar .navbar-brand {
+  flex-shrink: 0;
+}
+.navbar .navbar-title {
+  display: block;
+  font-size: 1.35rem !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.14em;
+  line-height: 1.05 !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+}
+.navbar .navbar-title::after {
+  content: "Submission Material";
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.5em;
+  font-weight: 600;
+  letter-spacing: 0.24em;
+  opacity: 0.8;
+}
+
 /* links: one horizontal row, no bullets, same spacing on every theme */
 .navbar .navbar-nav {
   list-style: none !important;

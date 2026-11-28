@@ -14,6 +14,7 @@ website:
     Course Projects for STA 9750 at Baruch College
   site-url: "https://inafzl.github.io/STA9750-2026-FALL/"
   navbar:
+    title: "STA 9750"
     background: primary
     search: false
     left:
@@ -24,7 +25,7 @@ website:
       - href: mp02.qmd
         text: "MP02 · Green Transit"
       - href: mp03.qmd
-        text: "MP03"
+        text: "MP03 · Where My People At"
       - href: mp04.qmd
         text: "MP04"
 
