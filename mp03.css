@@ -100,3 +100,29 @@ body {
   letter-spacing: 0.12em;
   text-decoration: none;
 }
+
+/* ---------- PDF / printing: background image on every page ----------
+   Chrome repeats position:fixed elements on each printed page,
+   so the picture is drawn by a fixed layer behind the content. */
+@media print {
+  html, body {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body {
+    background: none !important;
+  }
+  body::before {
+    content: "";
+    position: fixed;
+    top: 0; left: 0; right: 0; bottom: 0;
+    background: url("mp03-banner.png") center / cover no-repeat;
+    z-index: -1;
+  }
+  /* navbar prints once at the top instead of covering every page */
+  #quarto-header,
+  .headroom {
+    position: static !important;
+    transform: none !important;
+  }
+}
