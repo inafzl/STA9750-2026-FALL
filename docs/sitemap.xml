@@ -1,23 +1,27 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://inafzl.github.io/STA9750-2026-FALL/mp04.html</loc>
-    <lastmod>2026-11-18T15:16:13.147Z</lastmod>
+    <loc>https://inafzl.github.io/STA9750-2026-FALL/individual_report.html</loc>
+    <lastmod>2026-12-17T04:20:56.163Z</lastmod>
   </url>
   <url>
-    <loc>https://inafzl.github.io/STA9750-2026-FALL/mp02.html</loc>
-    <lastmod>2026-11-18T16:05:47.503Z</lastmod>
-  </url>
-  <url>
-    <loc>https://inafzl.github.io/STA9750-2026-FALL/index.html</loc>
-    <lastmod>2026-11-23T02:43:12.694Z</lastmod>
+    <loc>https://inafzl.github.io/STA9750-2026-FALL/mp03.html</loc>
+    <lastmod>2026-11-28T03:30:15.991Z</lastmod>
   </url>
   <url>
     <loc>https://inafzl.github.io/STA9750-2026-FALL/mp01.html</loc>
     <lastmod>2026-11-18T03:43:07.982Z</lastmod>
   </url>
   <url>
-    <loc>https://inafzl.github.io/STA9750-2026-FALL/mp03.html</loc>
-    <lastmod>2026-11-28T03:30:15.991Z</lastmod>
+    <loc>https://inafzl.github.io/STA9750-2026-FALL/index.html</loc>
+    <lastmod>2026-11-23T02:43:12.694Z</lastmod>
+  </url>
+  <url>
+    <loc>https://inafzl.github.io/STA9750-2026-FALL/mp02.html</loc>
+    <lastmod>2026-11-18T16:05:47.503Z</lastmod>
+  </url>
+  <url>
+    <loc>https://inafzl.github.io/STA9750-2026-FALL/mp04.html</loc>
+    <lastmod>2026-11-18T15:16:13.147Z</lastmod>
   </url>
 </urlset>

@@ -1,0 +1,172 @@
+/* =========================================================
+   Final report page styles: Premier League neon background
+   Fonts: Barlow Condensed headings, Inter text, JetBrains Mono code
+   (navbar keeps Nunito Sans, like every other page)
+   ========================================================= */
+
+/* fonts (this line must stay at the very top of the file) */
+@import url("https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap");
+
+/* full-page background image */
+body {
+  background: url("bg_epl_teams.jpg") center / cover no-repeat fixed !important;
+}
+
+/* white card behind the main content so text stays readable */
+#quarto-document-content {
+  background: rgba(255, 255, 255, 0.95);
+  border-radius: 16px;
+  padding: 2rem 2.5rem;
+  box-shadow: 0 8px 30px rgba(35, 20, 110, 0.25);
+}
+
+/* white card behind the "On this page" menu */
+#quarto-margin-sidebar {
+  background: rgba(255, 255, 255, 0.92);
+  border-radius: 12px;
+  padding: 1rem;
+  height: fit-content;
+}
+
+/* body text, tables, captions and the "On this page" menu: Inter */
+#quarto-document-content,
+#quarto-document-content p,
+#quarto-document-content li,
+#quarto-document-content td,
+#quarto-document-content th,
+#quarto-document-content figcaption,
+#quarto-document-content .figure-caption,
+#quarto-document-content summary,
+#quarto-margin-sidebar {
+  font-family: "Inter", system-ui, sans-serif !important;
+}
+#quarto-document-content p,
+#quarto-document-content li {
+  font-size: 1.02rem;
+  line-height: 1.7;
+  color: #1d1b2e;
+}
+
+/* the lux theme spaces letters widely; normal spacing reads better in long text */
+#quarto-document-content,
+#quarto-document-content p,
+#quarto-document-content li,
+#quarto-document-content td,
+#quarto-document-content figcaption,
+#quarto-margin-sidebar,
+#quarto-margin-sidebar a {
+  letter-spacing: normal !important;
+}
+
+/* headings and page title: Barlow Condensed */
+#quarto-document-content h1,
+#quarto-document-content h2,
+#quarto-document-content h3,
+#quarto-document-content .title,
+#quarto-document-content .subtitle {
+  font-family: "Barlow Condensed", "Arial Narrow", sans-serif !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: #23175f;
+}
+#quarto-document-content .title {
+  font-size: 2.6rem;
+}
+#quarto-document-content .subtitle {
+  font-weight: 600 !important;
+  color: #5B3FD6;
+}
+#quarto-document-content h2 {
+  font-size: 1.9rem;
+  border-bottom: 3px solid #22F59A;
+  padding-bottom: 0.3rem;
+}
+
+/* code: JetBrains Mono */
+#quarto-document-content pre,
+#quarto-document-content code {
+  font-family: "JetBrains Mono", Menlo, monospace !important;
+  font-size: 0.85rem;
+}
+
+/* links in the violet accent color */
+#quarto-document-content a {
+  color: #5B3FD6;
+}
+#quarto-document-content a:hover {
+  color: #0FB57A;
+}
+
+/* tables: violet header, light stripes */
+#quarto-document-content table thead th {
+  background: #3D2B9E;
+  color: #ffffff;
+  border-bottom: none;
+  text-transform: none;
+  letter-spacing: normal;
+  font-size: 0.82rem;
+  font-weight: 600;
+  vertical-align: bottom;
+}
+#quarto-document-content table td {
+  font-size: 0.88rem;
+}
+/* wide tables scroll sideways instead of being cut off */
+#quarto-document-content .cell-output-display {
+  overflow-x: auto;
+}
+/* bold text inside tables and paragraphs keeps the Inter font */
+#quarto-document-content strong,
+#quarto-document-content b {
+  font-family: inherit;
+}
+/* group headings inside a table (e.g. "Most pressing") */
+#quarto-document-content tr[data-grouplength] td {
+  text-align: left !important;
+  font-weight: 600;
+  color: #3D2B9E;
+  background: rgba(34, 245, 154, 0.14) !important;
+}
+#quarto-document-content table tbody tr:nth-child(even) {
+  background: rgba(91, 63, 214, 0.06);
+}
+
+/* ---------- looping crest video at the very top ---------- */
+.hero-video {
+  display: flex;
+  justify-content: center;
+  margin: 0.5rem auto 1.5rem;
+}
+.hero-video video {
+  width: 260px;
+  max-width: 70%;
+  aspect-ratio: 1 / 1;
+  border-radius: 18px;
+  border: 5px solid #ffffff;
+  box-shadow: 0 0 0 3px #22F59A, 0 12px 30px rgba(35, 20, 110, 0.35);
+  background: #ffffff;
+}
+
+/* ---------- PDF / printing: background image on every page ---------- */
+@media print {
+  html, body {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body {
+    background: none !important;
+  }
+  body::before {
+    content: "";
+    position: fixed;
+    top: 0; left: 0; right: 0; bottom: 0;
+    background: url("bg_epl_teams.jpg") center / cover no-repeat;
+    z-index: -1;
+  }
+  #quarto-header,
+  .headroom {
+    position: static !important;
+    transform: none !important;
+  }
+}

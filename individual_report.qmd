@@ -1,0 +1,879 @@
+---
+title: "SQ4: Pressing and the Shots a Team Allows"
+subtitle: "STA 9750 Final Project, Team 7: Individual Technical Report"
+author: "Fayzullo Inatilloev"
+date: last-modified
+resources:
+  - bg_epl_teams.jpg
+  - gif_epl_teams.mp4
+format:
+  html:
+    theme: [lux, navbar.scss, report-nav.scss]
+    css: report.css
+    toc: true
+    toc-depth: 2
+    code-fold: true
+    code-summary: "Show code"
+    number-sections: false
+execute:
+  warning: false
+  message: false
+---
+
+```{=html}
+<!-- Looping crest video, moved above the title when the page loads -->
+<div class="hero-video">
+  <video src="gif_epl_teams.mp4" autoplay loop muted playsinline></video>
+</div>
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+  var video = document.querySelector(".hero-video");
+  var title = document.querySelector("#title-block-header");
+  if (video && title) { title.parentNode.insertBefore(video, title); }
+});
+</script>
+```
+
+## Introduction
+
+Our team’s project asks how tactical styles affect the expected goals (xG) a team creates and allows. Expected goals assesses how likely a shot is to become a goal. Using xG helps us compare the chances that teams create and the chances that a team loses.
+
+My part of the project (SQ4) asks if teams that press more aggressively allow less xG. I also want to know where that difference comes from. Do these teams allow fewer shots (volume), or do they face less dangerous shots (quality)? To answer this question, I looked at 80 Premier League team-seasons from 2020/21 to 2023/24.
+
+Pressing might be one of the biggest tactical choices a coach could make. A coach can ask players to press opponents high up the pitch or ask them to defend deeper. Pressing high disturbs an attack before it is created. It can also create space for opponents to use if they get past the pressing. Looking at shot volume and quality separately helps show how that choice relates to the chances that a team loses.
+
+In this sample, teams that pressed more aggressively allowed fewer shots per match. The average quality of those shots was similar across all pressing styles.
+
+## Data
+
+I used Premier League data from 2020/21 through 2023/24. Each season has 20 teams. This provided me with 80 team-seasons in total. A team that appeared in more than one season counted as a distinct data observation each season.
+
+I downloaded Understat’s shot data from the worldfootballR_data GitHub archive. Each shot record includes its expected goals (xG) value, location, and outcome. I used the same archive for FBref’s Opta team statistics on possession and tackles by pitch zone. To calculate PPDA, I used Understat’s match-level counts of opponent passes and defensive actions from the vaastav/Fantasy-Premier-League GitHub repository.
+
+I stopped at 2023/24 because the archive’s FBref team statistics for 2024/25 were incomplete. FBref lost its Opta data in January 2026, which is why the archive stopped halfway through that season.
+
+Before calculating shot volume and quality for the shots-allowed analysis, I excluded penalties and own goals.
+
+The data loader below was written for Team 7 and was shared by all team members.
+
+```{r}
+#| label: setup-packages
+# Install any missing packages, then load them, so the report runs as is
+needed <- c("dplyr", "readr", "tidyr", "stringr", "ggplot2", "knitr", "kableExtra")
+missing <- needed[!vapply(needed, requireNamespace, logical(1), quietly = TRUE)]
+if (length(missing) > 0) install.packages(missing, repos = "https://cloud.r-project.org")
+library(kableExtra)
+
+# One table style for the whole report: striped rows, hover, compact, centred
+sq4_kable <- function(df, align = NULL, digits = getOption("digits")) {
+  knitr::kable(df, format = "html", align = align, digits = digits) |>
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"),
+                  full_width = FALSE, position = "center")
+}
+```
+
+```{r}
+#| label: shared-data-loader
+# =====================================================================
+# Team 7 — xG project: SHARED DATA LOADER
+# Everyone pastes this SAME code at the top of their individual report.
+# Do not change it on your own: propose changes to the team first.
+# Seasons: 2020/21–2023/24 (season_end_year 2021–2024).
+# =====================================================================
+
+library(dplyr)
+library(readr)
+library(tidyr)
+library(stringr)
+
+SEASONS  <- 2021:2024                 # season_end_year (2021 = 2020/21)
+DATA_DIR <- "data"                    # local cache folder (add to .gitignore)
+dir.create(DATA_DIR, showWarnings = FALSE)
+
+REL <- "https://github.com/JaseZiv/worldfootballR_data/releases/download/"
+
+# Download each file once, then read it from the local cache
+get_rds <- function(path) {
+  local <- file.path(DATA_DIR, basename(path))
+  if (!file.exists(local)) {
+    download.file(paste0(REL, path), local, mode = "wb", quiet = TRUE)
+  }
+  readRDS(local)
+}
+
+# ---- Team-name crosswalk: everything uses FBref spelling ------------
+fix_team <- function(x) {
+  recode(x,
+    "Manchester United"       = "Manchester Utd",
+    "Newcastle United"        = "Newcastle Utd",
+    "Wolverhampton Wanderers" = "Wolves",
+    "Nottingham Forest"       = "Nott'ham Forest",
+    "Leicester"               = "Leicester City",
+    "Leeds"                   = "Leeds United",
+    "Sheffield United"        = "Sheffield Utd",
+    "Luton"                   = "Luton Town",
+    "West Bromwich Albion"    = "West Brom",
+    "Norwich"                 = "Norwich City",
+    "Ipswich"                 = "Ipswich Town"
+  )
+}
+
+# ---- 1. Understat shots (one row per shot) ---------------------------
+# h_a is blank for 2022/23–2023/24; home_away holds it there, so combine.
+# Own goals: h_a is the own-goal scorer's side, so credit the other team.
+shots_us <- get_rds("understat_shots/EPL_shot_data.rds") |>
+  mutate(season_end_year = as.integer(season) + 1L) |>
+  filter(season_end_year %in% SEASONS) |>
+  mutate(
+    side        = coalesce(h_a, home_away),
+    home_team   = fix_team(home_team),
+    away_team   = fix_team(away_team),
+    team        = if_else(side == "h", home_team, away_team),
+    opponent    = if_else(side == "h", away_team, home_team),
+    is_penalty  = situation == "Penalty",
+    is_goal     = result == "Goal",
+    is_own_goal = result == "OwnGoal",
+    goal_for    = case_when(is_goal ~ team, is_own_goal ~ opponent),
+    minute      = as.numeric(minute),
+    xG          = as.numeric(xG),
+    match_id    = as.integer(match_id)
+  ) |>
+  select(season_end_year, match_id, date, home_team, away_team, side,
+         team, opponent, minute, player, result, is_goal, is_own_goal,
+         goal_for, is_penalty, situation, lastAction, shotType, X, Y, xG)
+
+# ---- 2. FBref shots (one row per shot; has post-shot xG) -------------
+# PSxG exists only for on-target shots. Penalties: "(pen)" in Player.
+shots_fb <- get_rds("fb_match_shooting/ENG_M_1st_match_shooting.rds") |>
+  filter(Season_End_Year %in% SEASONS) |>
+  transmute(
+    season_end_year = as.integer(Season_End_Year),
+    match_url  = MatchURL, date = Date, team = Squad, home_away = Home_Away,
+    half       = Match_Half, minute = Minute, player = Player,
+    is_penalty = str_detect(Player, fixed("(pen)")),
+    outcome    = Outcome,
+    xg         = suppressWarnings(as.numeric(xG)),
+    psxg       = suppressWarnings(as.numeric(PSxG)),
+    distance   = suppressWarnings(as.numeric(Distance)),
+    body_part  = `Body Part`, sca1 = Event_SCA_1, sca2 = Event_SCA_2
+  )
+
+# ---- 3. Match results (one row per match) ----------------------------
+results <- get_rds("match_results/ENG_match_results.rds") |>
+  filter(Competition_Name == "Premier League", Season_End_Year %in% SEASONS) |>
+  transmute(season_end_year = as.integer(Season_End_Year), date = Date,
+            home_team = Home, away_team = Away,
+            home_goals = HomeGoals, away_goals = AwayGoals,
+            home_xg = Home_xG, away_xg = Away_xG)
+
+# ---- 4. Team-season table (one row per team per season) --------------
+# "_for" = the team's own numbers; "_against" = its opponents' numbers.
+team_file <- function(name) {
+  get_rds(paste0("fb_big5_advanced_season_stats/", name, ".rds")) |>
+    filter(Comp == "Premier League", Season_End_Year %in% SEASONS) |>
+    mutate(season_end_year = as.integer(Season_End_Year), team = Squad)
+}
+for_against <- function(df, cols) {
+  df |>
+    select(season_end_year, team, Team_or_Opponent, all_of(cols)) |>
+    pivot_wider(names_from = Team_or_Opponent, values_from = all_of(cols),
+                names_glue = "{.value}_{ifelse(Team_or_Opponent == 'team', 'for', 'against')}")
+}
+
+std <- team_file("big5_team_standard") |>
+  filter(Team_or_Opponent == "team") |>
+  transmute(season_end_year, team, matches = MP_Playing, possession = Poss)
+
+shoot <- team_file("big5_team_shooting") |>
+  rename(shots = Sh_Standard, npxg = npxG_Expected,
+         npxg_per_shot = npxG_per_Sh_Expected, shot_dist = Dist_Standard) |>
+  for_against(c("shots", "npxg", "npxg_per_shot", "shot_dist"))
+
+keep <- team_file("big5_team_keepers_adv") |>
+  rename(psxg = PSxG_Expected) |>
+  for_against("psxg") |>
+  # keepers file: "team" row = PSxG the team FACED, "opponent" row = PSxG it CREATED
+  rename(psxg_created = psxg_against, psxg_faced = psxg_for)
+
+def <- team_file("big5_team_defense") |>
+  filter(Team_or_Opponent == "team") |>
+  transmute(season_end_year, team,
+            tackles = Tkl_Tackles, tackles_att3rd = `Att 3rd_Tackles`,
+            att3rd_tackle_share = tackles_att3rd / tackles)
+
+poss <- team_file("big5_team_possession") |>
+  rename(box_touches = `Att Pen_Touches`) |>
+  for_against("box_touches")
+
+team_season <- std |>
+  left_join(shoot, by = c("season_end_year", "team")) |>
+  left_join(keep,  by = c("season_end_year", "team")) |>
+  left_join(def,   by = c("season_end_year", "team")) |>
+  left_join(poss,  by = c("season_end_year", "team"))
+
+# ---- Checks: stop if something is off --------------------------------
+stopifnot(
+  nrow(team_season) == 20 * length(SEASONS),
+  all(team_season$matches == 38),
+  !anyNA(shots_us$team),
+  all(unique(shots_us$team) %in% team_season$team)   # crosswalk complete
+)
+message("Shared data loaded: ", nrow(shots_us), " Understat shots, ",
+        nrow(shots_fb), " FBref shots, ", nrow(team_season), " team-seasons.")
+```
+
+
+## Measuring pressing (PPDA)
+
+I used PPDA (passes per defensive action) to measure how aggressively each team pressed. PPDA is the number of passes opponents in their own half divided by the number of defensive actions the pressing team makes in that same area. These actions are tackles, interceptions, challenges, and fouls. A lower PPDA indicates more aggressive pressing.
+
+I used Understat’s match counts to calculate PPDA for each team-season. I added up the opponent passes and defensive actions separately across all 38 matches. Then I divided the total passes by the total defensive actions once at the end. This was made to reduce the influence of an unusually high PPDA from a match with very few defensive actions.
+
+Across the 80 Premier League team-seasons from 2020/21 to 2023/24, the average PPDA was about 12. I ranked the team-seasons by PPDA and split them into three almost equal groups. The 27 team-seasons with the lowest PPDA were allocated into the high-press group, the next 26 team-seasons went into the middle group, and the 27 team-seasons with the highest PPDA went into the low-block group.
+
+Table 1 below shows the five team-seasons that pressed most and the five that pressed least. Leeds United pressed the most (with PPDA of 7.2 in 2020/21). Newcastle United pressed the least (PPDA of 18.0 in 2020/21). Liverpool appears twice among the five most pressing team-seasons, and Nottingham Forest appears twice among the five least pressing team-seasons.
+
+
+```{r}
+#| label: ppda
+# SQ4 — Step 2: pressing (PPDA) for every team-season
+# Source: Understat team match files in the vaastav/Fantasy-Premier-League repo
+
+VAASTAV <- "https://raw.githubusercontent.com/vaastav/Fantasy-Premier-League/master/data/"
+dir.create(file.path(DATA_DIR, "vaastav"), showWarnings = FALSE)
+
+# Understat's own team names for each season (file names use them)
+us_teams <- get_rds("understat_shots/EPL_shot_data.rds") |>
+  mutate(season_end_year = as.integer(season) + 1L) |>
+  filter(season_end_year %in% SEASONS) |>
+  distinct(season_end_year, us_name = home_team)
+
+# Season folder name: 2021 -> "2020-21"
+season_folder <- function(y) paste0(y - 1, "-", substr(y, 3, 4))
+
+# Download one team's file once (cached in data/vaastav/), then read it
+read_team_file <- function(season_end_year, us_name) {
+  file_name <- paste0("understat_", gsub(" ", "_", us_name), ".csv")
+  local <- file.path(DATA_DIR, "vaastav",
+                     paste0(season_end_year, "_", file_name))
+  if (!file.exists(local)) {
+    url <- paste0(VAASTAV, season_folder(season_end_year), "/understat/", file_name)
+    download.file(url, local, quiet = TRUE)
+  }
+  read_csv(local, show_col_types = FALSE) |>
+    mutate(season_end_year = season_end_year, team = fix_team(us_name))
+}
+
+# One row per team per match (80 files x 38 matches = 3,040 rows)
+team_matches <- purrr::map2(us_teams$season_end_year, us_teams$us_name,
+                            read_team_file) |>
+  bind_rows()
+
+# ppda is stored as text like "{'att': 307, 'def': 14}": pull out the two numbers
+get_num <- function(x, key) {
+  as.numeric(str_match(x, paste0("'", key, "': (\\d+)"))[, 2])
+}
+
+team_matches <- team_matches |>
+  mutate(press_passes  = get_num(ppda, "att"),          # opponent passes allowed
+         press_actions = get_num(ppda, "def"),          # our defensive actions
+         opp_press_passes  = get_num(ppda_allowed, "att"),
+         opp_press_actions = get_num(ppda_allowed, "def"))
+
+# Season PPDA = total passes / total actions (not the average of match ratios)
+sq4_press <- team_matches |>
+  group_by(season_end_year, team) |>
+  summarise(
+    matches_us        = n(),
+    ppda              = sum(press_passes) / sum(press_actions),
+    deep_allowed_pm   = mean(deep_allowed),     # opponent passes completed near our goal
+    npxga_us_pm       = mean(npxGA),            # Understat npxG allowed per match
+    .groups = "drop"
+  )
+
+# Checks
+stopifnot(
+  nrow(sq4_press) == 80,
+  all(sq4_press$matches_us == 38),
+  all(sq4_press$team %in% team_season$team),
+  !anyNA(sq4_press$ppda)
+)
+message("PPDA ready for ", nrow(sq4_press), " team-seasons.")
+```
+
+```{r}
+#| label: tbl-ppda-extremes
+#| tbl-cap: "The five most and least pressing team-seasons, 2020/21 to 2023/24 (lower PPDA = more pressing)"
+season_label <- function(y) paste0(y - 1, "/", substr(y, 3, 4))
+
+ppda_extremes <- bind_rows(
+  sq4_press |> slice_min(ppda, n = 5) |> mutate(group = "Most pressing"),
+  sq4_press |> slice_max(ppda, n = 5) |> mutate(group = "Least pressing")
+) |>
+  transmute(Season = season_label(season_end_year),
+            Team = team, PPDA = round(ppda, 1))
+
+# Group the rows under two headings instead of repeating a "Group" column
+sq4_kable(ppda_extremes, align = "llr") |>
+  pack_rows("Most pressing (lowest PPDA)", 1, 5) |>
+  pack_rows("Least pressing (highest PPDA)", 6, 10)
+```
+
+*Source: Understat match-level pass and defensive-action counts via the vaastav/Fantasy-Premier-League repository; season PPDA = total passes ÷ total defensive actions over 38 matches.*
+
+
+## Shots allowed: volume and quality
+
+I calculated non-penalty expected goals (npxG) allowed per match by adding up the expected goals from all included opponent shots and dividing by 38 matches. This equals shots allowed per match (volume) multiplied by average npxG per shot (quality). A team can lower its npxG allowed by facing fewer shots, less dangerous shots, or both.
+
+I used Understat’s shot records. I excluded penalties because they have a fixed, high expected-goals value, and own goals because the defending team scores them. I measured shots allowed per match, average npxG per shot, average shot distance in metres, and the share of shots taken inside the penalty box. My npxG totals were almost perfectly correlated with Understat’s published figures (r = 0.999).
+
+As @tbl-press-groups shows, high-press teams allowed 10.8 shots and 1.22 npxG per match. The middle group allowed 13.1 shots and 1.39 npxG per match. Low-block teams allowed 14.2 shots and 1.60 npxG per match. High-press and low-block teams faced shots of almost the same average quality (0.113 and 0.112 npxG per shot, respectively).
+
+```{r}
+#| label: shots-allowed
+# SQ4 — Step 3: what opponents' shots looked like, per team-season
+
+# Understat X/Y run 0–1; X = 1 is the goal line being attacked, Y = 0.5 the middle.
+# Pitch assumed 105 m x 68 m.
+PITCH_L <- 105
+PITCH_W <- 68
+
+shots_allowed <- shots_us |>
+  filter(!is_penalty, !is_own_goal) |>                 # open-play + set-piece shots only
+  mutate(
+    defending_team = opponent,                         # the team that ALLOWED the shot
+    distance_m = sqrt(((1 - X) * PITCH_L)^2 + ((Y - 0.5) * PITCH_W)^2),
+    in_box     = X >= 1 - 16.5 / PITCH_L &              # penalty box: 16.5 m deep,
+                 abs(Y - 0.5) * PITCH_W <= 40.32 / 2    # 40.32 m wide
+  )
+
+# One row per team-season: VOLUME x QUALITY = total xG allowed
+sq4_shots <- shots_allowed |>
+  group_by(season_end_year, team = defending_team) |>
+  summarise(
+    shots_allowed      = n(),
+    npxg_allowed       = sum(xG),
+    xg_per_shot_allowed = mean(xG),                    # QUALITY of chances allowed
+    avg_dist_allowed_m = mean(distance_m),             # how far out opponents shoot
+    box_share_allowed  = mean(in_box),                 # share of shots from inside the box
+    .groups = "drop"
+  ) |>
+  mutate(shots_allowed_pm = shots_allowed / 38,        # VOLUME per match
+         npxg_allowed_pm  = npxg_allowed / 38)
+
+# Everything SQ4 needs in one 80-row table
+sq4_table <- sq4_press |>
+  left_join(sq4_shots, by = c("season_end_year", "team")) |>
+  left_join(team_season |>
+              select(season_end_year, team, possession, att3rd_tackle_share),
+            by = c("season_end_year", "team"))
+
+# Checks: 80 rows, nothing missing, and our xG total agrees with Understat's own
+stopifnot(nrow(sq4_table) == 80, !anyNA(sq4_table))
+message("SQ4 table ready. Match with Understat's npxGA: r = ",
+        round(cor(sq4_table$npxg_allowed_pm, sq4_table$npxga_us_pm), 3))
+
+# Pressing groups: thirds of PPDA (lower PPDA = more pressing)
+sq4_table <- sq4_table |>
+  mutate(press_style = cut(ppda,
+                           breaks = quantile(ppda, c(0, 1/3, 2/3, 1)),
+                           labels = c("High press", "Middle", "Low block"),
+                           include.lowest = TRUE))
+```
+
+```{r}
+#| label: tbl-press-groups
+#| tbl-cap: "Average defensive numbers for each pressing group, 2020/21 to 2023/24"
+press_groups <- sq4_table |>
+  group_by(press_style) |>
+  summarise(
+    `Team-seasons`              = n(),
+    `PPDA`                      = mean(ppda),
+    `Possession (%)`            = mean(possession),
+    `Shots allowed per match`   = mean(shots_allowed_pm),
+    `npxG per shot allowed`     = mean(xg_per_shot_allowed),
+    `Avg. shot distance (m)`    = mean(avg_dist_allowed_m),
+    `Shots from inside box (%)` = 100 * mean(box_share_allowed),
+    `npxG allowed per match`    = mean(npxg_allowed_pm),
+    .groups = "drop"
+  ) |>
+  rename(`Pressing group` = press_style)
+
+sq4_kable(press_groups, digits = c(0, 0, 1, 1, 1, 3, 1, 1, 2)) |>
+  column_spec(1, bold = TRUE)
+```
+
+*Source: Understat shots (penalties and own goals excluded) and PPDA counts; possession from FBref (Opta). Groups are thirds of PPDA.*
+
+
+## Results: pressing changes volume, not quality
+
+The main chart below shows how the number and quality of shots allowed change with pressing style. There are 80 dots in the chart. Each dot represents one team-season from 2020/21 to 2023/24. The horizontal axis shows how many shots a team allows per match, while the vertical axis shows how dangerous those shots are on average, measured by non-penalty expected goals per shot. Blue represents the high press, gray represents the middle group, and orange represents the low block. Blue dots sit mostly on the left (meaning fewer shots), orange dots sit mostly on the right (meaning more shots), and the colors are mixed vertically (meaning shot quality is similar). Each dashed line represents a constant level of total xG allowed per match (1.0, 1.4, or 1.8).
+
+In the two-panel chart, teams with higher PPDA (which means they press less aggressively) tended to allow more shots per match (r = 0.54, p < 0.001). The relationship between PPDA and shot quality was weak (r = −0.06, p = 0.58).
+
+The correlation table shows that PPDA also had very weak relationships with average shot distance (r = −0.07, p = 0.55) and the share of shots taken inside the box (r = −0.09, p = 0.42). Higher PPDA was associated with more non-penalty expected goals allowed per match (r = 0.42, p < 0.001).
+
+On the scatterplot, Manchester City in 2021/22 is furthest to the left, allowing about 6.2 shots per match at 0.105 xG per shot. Liverpool in 2021/22 allowed 7.8 shots per match at 0.112 xG per shot. Sheffield United in 2023/24 is furthest to the right, allowing about 17.6 shots per match at 0.12 xG per shot.
+
+All in all, pressing is linked to lower xG allowed by fewer shots, since no link was found between pressing and lower-quality shots.
+
+```{r}
+#| label: fig-volume-quality
+#| fig-cap: "Each dot is one team-season. Further right = more shots allowed; higher = more dangerous shots allowed. Dashed lines join points with the same total npxG allowed per match."
+#| fig-width: 9
+#| fig-height: 6
+library(ggplot2)
+
+# Lines of equal total xG allowed: shots x xG-per-shot = constant
+iso <- expand.grid(total = c(1.0, 1.4, 1.8),
+                   shots = seq(6, 18, by = 0.1)) |>
+  mutate(xg_per_shot = total / shots) |>
+  filter(xg_per_shot >= 0.08, xg_per_shot <= 0.155)
+
+iso_labels <- iso |>               # label each line at its top-left end
+  group_by(total) |>
+  slice_min(shots, n = 1) |>
+  ungroup()
+
+# A few team-seasons to name on the chart
+highlight <- sq4_table |>
+  filter((team == "Leeds United"    & season_end_year == 2021) |
+         (team == "Liverpool"       & season_end_year == 2022) |
+         (team == "Manchester City" & season_end_year == 2022) |
+         (team == "Sheffield Utd"   & season_end_year == 2024) |
+         (team == "Newcastle Utd"   & season_end_year == 2021)) |>
+  mutate(label = paste0(team, " ", season_end_year - 1, "/", substr(season_end_year, 3, 4)),
+         hjust = if_else(shots_allowed_pm < 9, 0, 1),     # left-side labels point right
+         nudge = if_else(shots_allowed_pm < 9, 0.15, -0.15))
+
+p_sq4_main <- ggplot(sq4_table, aes(shots_allowed_pm, xg_per_shot_allowed)) +
+  geom_line(data = iso, aes(shots, xg_per_shot, group = total),
+            linetype = "dashed", colour = "grey60", linewidth = 0.4) +
+  geom_text(data = iso_labels,
+            aes(shots, xg_per_shot, label = sprintf("%.1f xG allowed / match", total)),
+            hjust = 0, nudge_x = 0.12, vjust = 0.2, size = 3, colour = "grey45") +
+  geom_point(aes(colour = press_style), size = 2.6, alpha = 0.85) +
+  geom_text(data = highlight,
+            aes(x = shots_allowed_pm + nudge, label = label, hjust = hjust),
+            size = 3, vjust = -0.9, colour = "grey20") +
+  scale_colour_manual(values = c("High press" = "#1b6ca8",
+                                 "Middle"     = "#9aa5b1",
+                                 "Low block"  = "#d9822b")) +
+  scale_y_continuous(labels = function(x) sprintf("%.2f", x)) +
+  scale_x_continuous(breaks = seq(6, 18, by = 2), expand = expansion(mult = 0.06)) +
+  labs(
+    title    = "Shots allowed vs. quality of shots allowed, by pressing style",
+    subtitle = "Premier League team-seasons, 2020/21 to 2023/24. Pressing groups = thirds of PPDA.",
+    x        = "Opponent shots per match (volume)",
+    y        = "Average npxG per opponent shot (quality)",
+    colour   = NULL,
+    caption  = "Source: Understat shots (worldfootballR_data); PPDA from Understat via vaastav/Fantasy-Premier-League. Penalties and own goals excluded."
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "top",
+        plot.title.position = "plot",
+        plot.caption = element_text(size = 8, colour = "grey40"))
+
+p_sq4_main
+```
+
+```{r}
+#| label: fig-two-panel
+#| fig-cap: "Pressing (PPDA) against shot volume allowed (left) and shot quality allowed (right). Lower PPDA = more pressing."
+#| fig-width: 10
+#| fig-height: 5
+# ---- D. Two-panel chart: pressing vs volume, pressing vs quality ------
+panel_data <- sq4_table |>
+  select(season_end_year, team, ppda, press_style,
+         `Shots allowed per match (volume)` = shots_allowed_pm,
+         `npxG per shot allowed (quality)`  = xg_per_shot_allowed) |>
+  tidyr::pivot_longer(c(`Shots allowed per match (volume)`,
+                        `npxG per shot allowed (quality)`),
+                      names_to = "measure", values_to = "value") |>
+  mutate(measure = factor(measure, levels = c("Shots allowed per match (volume)",
+                                              "npxG per shot allowed (quality)")))
+
+panel_labels <- panel_data |>
+  group_by(measure) |>
+  summarise(r = cor(ppda, value), p = cor.test(ppda, value)$p.value,
+            y = max(value), .groups = "drop") |>
+  mutate(label = sprintf("r = %.2f, p %s", r,
+                         ifelse(p < 0.001, "< 0.001", sprintf("= %.2f", p))))
+
+p_sq4_panels <- ggplot(panel_data, aes(ppda, value)) +
+  geom_point(aes(colour = press_style), size = 2.2, alpha = 0.85) +
+  geom_smooth(method = "lm", formula = y ~ x, se = TRUE,
+              colour = "grey25", linewidth = 0.7) +
+  geom_text(data = panel_labels, aes(x = 18, y = y, label = label),
+            hjust = 1, vjust = 1, size = 3.4, colour = "grey20") +
+  facet_wrap(~ measure, scales = "free_y") +
+  scale_colour_manual(values = c("High press" = "#1b6ca8",
+                                 "Middle"     = "#9aa5b1",
+                                 "Low block"  = "#d9822b")) +
+  labs(
+    title    = "Pressing vs. shot volume and shot quality allowed",
+    subtitle = "Premier League team-seasons, 2020/21 to 2023/24. Lower PPDA = more pressing. Line = linear fit with 95% band.",
+    x        = "PPDA (passes allowed per defensive action)",
+    y        = NULL, colour = NULL,
+    caption  = "Source: Understat shots (worldfootballR_data); PPDA from Understat via vaastav/Fantasy-Premier-League."
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "top", plot.title.position = "plot",
+        strip.text = element_text(face = "bold"),
+        plot.caption = element_text(size = 8, colour = "grey40"))
+
+p_sq4_panels
+```
+
+```{r}
+#| label: tbl-correlations
+#| tbl-cap: "Correlation of PPDA with each defensive measure (80 team-seasons). Positive r = less pressing goes with a higher value."
+# ---- B. Correlations of pressing with every defensive measure ---------
+cor_row <- function(x, y, x_name, y_name) {
+  t <- cor.test(sq4_table[[x]], sq4_table[[y]])
+  tibble(pressing_measure = x_name, compared_with = y_name,
+         r = unname(t$estimate), p_value = t$p.value)
+}
+outcomes <- c(shots_allowed_pm    = "Shots allowed per match (volume)",
+              xg_per_shot_allowed = "xG per shot allowed (quality)",
+              avg_dist_allowed_m  = "Average distance of shots allowed",
+              box_share_allowed   = "Share of shots allowed inside the box",
+              npxg_allowed_pm     = "npxG allowed per match (total)")
+
+sq4_cors <- bind_rows(
+  lapply(names(outcomes), function(col)
+    cor_row("ppda", col, "PPDA", outcomes[[col]])),
+  lapply(names(outcomes), function(col)
+    cor_row("att3rd_tackle_share", col, "Attacking-third tackle share", outcomes[[col]]))
+)
+
+sq4_cors |>
+  filter(pressing_measure == "PPDA") |>
+  transmute(`PPDA compared with` = compared_with,
+            r = round(r, 2),
+            `p-value` = ifelse(p_value < 0.001, "< 0.001", sprintf("%.2f", p_value))) |>
+  sq4_kable(align = "lrr")
+```
+
+*Pearson correlations computed across the 80 team-seasons with `cor.test()`. p < 0.05 is treated as a real relationship.*
+
+
+## A second measure of pressing
+
+I used a second measure to check if the main finding stayed consistent when pressing was measured differently. Using FBref’s Opta data, I calculated the share of each team’s tackles made in the attacking third. A higher share means the team made more of its tackles high up the pitch.
+
+As @tbl-second-measure shows, teams with a higher share of tackles in the attacking third had lower PPDA (r = −0.58). They also allowed fewer shots per match (r = −0.60) and less npxG per match (r = −0.41). This supports the main finding from the PPDA analysis.
+
+Teams with a higher share of tackles in the attacking third faced a slightly higher share of shots from inside the box (r = 0.26, p = 0.02). The evidence that they faced more dangerous shots on average was weaker (r = 0.20, p = 0.07), with the p-value above the 5% significance threshold. One possible explanation is that opponents who get past a high press have more space behind the defence.
+
+```{r}
+#| label: tbl-second-measure
+#| tbl-cap: "Correlation of attacking-third tackle share with each defensive measure (80 team-seasons). Negative r = more high tackles go with a lower value."
+agree <- cor.test(sq4_table$att3rd_tackle_share, sq4_table$ppda)
+
+bind_rows(
+  tibble(compared_with = "PPDA (agreement between the two measures)",
+         r = unname(agree$estimate), p_value = agree$p.value),
+  sq4_cors |>
+    filter(pressing_measure == "Attacking-third tackle share") |>
+    select(compared_with, r, p_value)
+) |>
+  transmute(`Attacking-third tackle share compared with` = compared_with,
+            r = round(r, 2),
+            `p-value` = ifelse(p_value < 0.001, "< 0.001", sprintf("%.2f", p_value))) |>
+  sq4_kable(align = "lrr")
+```
+
+*Attacking-third tackle share = tackles in the attacking third ÷ all tackles, from FBref (Opta) team statistics.*
+
+
+## The possession check
+
+In the presentation, I showed the original relationship between pressing and shots allowed. I added this analysis later to measure how that relationship changed once possession was considered too. For each outcome, I put PPDA and possession into the same model and put both on the same scale so I could compare their estimates. This let me look at how pressing was related to shots allowed and non-penalty expected goals (npxG) allowed per match when comparing teams with similar levels of possession.
+
+PPDA and possession were strongly negatively correlated (r = −0.79). This means teams that pressed more aggressively tended to have more possession. The chart also shows that teams with more possession allowed fewer shots per match. Most orange dots, which represent low-block teams, are on the left, where possession is lower. Most blue dots, which represent high-press teams, are on the right, where possession is higher. At similar levels of possession, the colors mix, and teams with different pressing styles often allowed similar numbers of shots.
+
+Before accounting for possession, the correlation between PPDA and shots allowed was positive (r = 0.54). After accounting for possession, it became weakly negative and was no longer statistically significant (r = −0.17, p = 0.14). PPDA was also positively correlated with npxG allowed before accounting for possession (r = 0.42, p < 0.001). After accounting for possession, that relationship was no longer statistically significant (p = 0.15). Possession was statistically significant for both outcomes (p < 0.001).
+
+One possibility is that stronger teams tend to have more possession and press aggressively. In this explanation, having more of the ball is what limits the opponent’s chances to shoot, and pressing comes along with that broader playing style. Another possibility is that pressing helps teams gain more possession, which then helps them allow fewer shots. In my opinion, the second explanation is more convincing because winning the ball back sooner gives opponents less time to build attacks or create chances. Both explanations are possible with the team-season data, which leave open whether pressing led to greater possession.
+
+```{r}
+#| label: fig-possession
+#| fig-cap: "Possession against shots allowed per match, coloured by pressing group. Pressing teams (blue) are also the teams with the most possession."
+#| fig-width: 9
+#| fig-height: 5.5
+ggplot(sq4_table, aes(possession, shots_allowed_pm)) +
+  geom_smooth(method = "lm", formula = y ~ x, se = TRUE,
+              colour = "grey25", linewidth = 0.7) +
+  geom_point(aes(colour = press_style), size = 2.6, alpha = 0.85) +
+  scale_colour_manual(values = c("High press" = "#1b6ca8",
+                                 "Middle"     = "#9aa5b1",
+                                 "Low block"  = "#d9822b")) +
+  labs(
+    title    = "Possession vs. shots allowed, by pressing style",
+    subtitle = sprintf("Premier League team-seasons, 2020/21 to 2023/24. Possession vs. PPDA: r = %.2f",
+                       cor(sq4_table$possession, sq4_table$ppda)),
+    x        = "Possession (%)",
+    y        = "Opponent shots per match",
+    colour   = NULL,
+    caption  = "Source: possession from FBref (Opta); shots from Understat (worldfootballR_data)."
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "top", plot.title.position = "plot",
+        plot.caption = element_text(size = 8, colour = "grey40"))
+```
+
+```{r}
+#| label: tbl-possession-model
+#| tbl-cap: "Linear models with pressing (PPDA) and possession together. Effects are per one standard deviation, so they can be compared. A positive PPDA effect would mean less pressing goes with a higher value."
+# ---- C. Possession check: pressing AND possession in one model --------
+# Standardise so the two effects are on the same scale (1 = one standard deviation)
+z <- function(x) (x - mean(x)) / sd(x)
+sq4_std <- sq4_table |>
+  mutate(ppda_z = z(ppda), possession_z = z(possession))
+
+fit_check <- function(outcome, label) {
+  m <- lm(reformulate(c("ppda_z", "possession_z"), outcome), data = sq4_std)
+  s <- summary(m)$coefficients
+  tibble(outcome = label,
+         ppda_effect       = s["ppda_z", "Estimate"],
+         ppda_p            = s["ppda_z", "Pr(>|t|)"],
+         possession_effect = s["possession_z", "Estimate"],
+         possession_p      = s["possession_z", "Pr(>|t|)"],
+         r_squared         = summary(m)$r.squared)
+}
+sq4_possession_check <- bind_rows(
+  fit_check("shots_allowed_pm",    "Shots allowed per match"),
+  fit_check("xg_per_shot_allowed", "xG per shot allowed"),
+  fit_check("npxg_allowed_pm",     "npxG allowed per match")
+)
+
+fmt_p <- function(p) ifelse(p < 0.001, "< 0.001", sprintf("%.2f", p))
+
+sq4_possession_check |>
+  transmute(Outcome = outcome,
+            `PPDA effect` = as.character(signif(ppda_effect, 2)),
+            `PPDA p-value` = fmt_p(ppda_p),
+            `Possession effect` = as.character(signif(possession_effect, 2)),
+            `Possession p-value` = fmt_p(possession_p),
+            `R²` = round(r_squared, 2)) |>
+  sq4_kable(align = "lrrrrr")
+```
+
+```{r}
+#| label: tbl-before-after
+#| tbl-cap: "Pressing vs. shots allowed, before and after taking possession into account"
+raw <- cor.test(sq4_table$ppda, sq4_table$shots_allowed_pm)
+
+# Partial correlation: remove what possession explains from both, then correlate what is left
+ppda_left  <- resid(lm(ppda ~ possession, data = sq4_table))
+shots_left <- resid(lm(shots_allowed_pm ~ possession, data = sq4_table))
+partial    <- cor.test(ppda_left, shots_left)
+
+tibble(
+  Comparison = c("PPDA vs. shots allowed (on its own)",
+                 "PPDA vs. shots allowed (after removing possession)"),
+  r          = round(c(raw$estimate, partial$estimate), 2),
+  `p-value`  = fmt_p(c(raw$p.value, partial$p.value))
+) |>
+  sq4_kable(align = "lrr")
+```
+
+*Both PPDA and possession are standardised (mean 0, standard deviation 1) before fitting `lm()`. The partial correlation removes the part of each variable that possession explains.*
+
+
+```{r}
+#| label: tbl-bootstrap
+#| tbl-cap: "Bootstrap 95% confidence intervals for the key correlations (2,000 resamples of whole teams). An interval that does not include 0 means the relationship holds up under resampling."
+# ---- E. Cluster bootstrap: resample TEAMS, not team-seasons -----------
+# The same club appears in up to 4 seasons, so its seasons are not independent.
+# Resampling whole clubs (with all their seasons) keeps that dependence,
+# so the intervals are not too narrow. No normal-theory assumptions needed.
+partial_r <- function(d, y) {                  # correlation after removing possession
+  cor(resid(lm(ppda ~ possession, data = d)),
+      resid(lm(reformulate("possession", y), data = d)))
+}
+boot_stats <- function(d) c(
+  shots_raw     = cor(d$ppda, d$shots_allowed_pm),
+  quality_raw   = cor(d$ppda, d$xg_per_shot_allowed),
+  npxg_raw      = cor(d$ppda, d$npxg_allowed_pm),
+  shots_partial = partial_r(d, "shots_allowed_pm"),
+  npxg_partial  = partial_r(d, "npxg_allowed_pm")
+)
+
+set.seed(9750)                                 # same results on every render
+clubs  <- unique(sq4_table$team)
+by_club <- split(sq4_table, sq4_table$team)
+B <- 2000
+boot_draws <- t(replicate(B, {
+  pick <- sample(clubs, length(clubs), replace = TRUE)
+  boot_stats(bind_rows(by_club[pick]))
+}))
+
+sq4_boot <- tibble(
+  stat     = colnames(boot_draws),
+  estimate = boot_stats(sq4_table),
+  lower    = apply(boot_draws, 2, quantile, 0.025),
+  upper    = apply(boot_draws, 2, quantile, 0.975)
+) |>
+  mutate(
+    Relationship = c("PPDA vs. shots allowed per match",
+                     "PPDA vs. npxG per shot allowed (quality)",
+                     "PPDA vs. npxG allowed per match",
+                     "PPDA vs. shots allowed, after removing possession",
+                     "PPDA vs. npxG allowed, after removing possession"),
+    `Excludes 0?` = ifelse(lower > 0 | upper < 0, "Yes", "No")
+  )
+
+sq4_boot |>
+  transmute(Relationship,
+            r = round(estimate, 2),
+            `95% interval` = sprintf("%.2f to %.2f", lower, upper),
+            `Excludes 0?`) |>
+  sq4_kable(align = "lrcc") |>
+  column_spec(4, bold = TRUE)
+```
+
+I checked the PPDA correlations with 2,000 bootstrap resamples, keeping each club’s seasons together because they may be related. The 95% intervals stayed above zero for shots allowed (0.33 to 0.69) and npxG allowed (0.20 to 0.59), and included zero for shot quality (−0.28 to 0.15) and both possession-adjusted correlations.
+
+
+## Where opponents shoot from
+
+The left map shows every shot opponents took against high-press teams, while the right map shows every shot they took against low-block teams. Both of the maps show the half of the pitch where the opponents attacked. For both maps teams attack towards the top. The darker the square in the chart is, the more shots per match from that spot. The middle group is excluded from the analysis to make the comparison clearer.
+
+The shape is almost the same in both maps. Shots are mostly concentrated in the centre (inside the penalty box). The farther from goal and toward the sides of the pitch the shots are, the lighter spots (squares) get. The low-block map is darker, especially near the net. Opponents took 14.2 shots per match against low-block teams and 10.8 against high-press teams (this makes a difference of 3.4 shots per match).
+
+The shot locations were pretty close according to numbers. The average shot distance was 17.4 metres against high-press teams and 17.2 metres against low-block teams. The share of shots taken inside the box was close as well (at 64% against high-press teams and 63% against low-block teams). So, opponents shot less often against teams with high pressing, and they shot from almost the same locations against both groups.
+
+```{r}
+#| label: fig-shot-maps
+#| fig-cap: "Opponent shot locations per match against high-press teams (left) and low-block teams (right), 2020/21 to 2023/24. Each square is about 3 x 3 metres; darker = more shots per match from that area. Penalties and own goals excluded."
+#| fig-width: 10
+#| fig-height: 4.2
+
+# Shots allowed by high-press and low-block team-seasons, in metres on a 105 x 68 m pitch
+map_shots <- shots_allowed |>
+  inner_join(sq4_table |> select(season_end_year, team, press_style),
+             by = c("season_end_year", "defending_team" = "team")) |>
+  filter(press_style %in% c("High press", "Low block")) |>
+  mutate(across_m = Y * PITCH_W,          # across the pitch (0–68 m)
+         up_m     = X * PITCH_L)          # towards goal (goal line at 105 m)
+
+# Matches played by each group, so the maps show shots PER MATCH
+group_matches <- sq4_table |>
+  filter(press_style %in% c("High press", "Low block")) |>
+  count(press_style, name = "team_seasons") |>
+  mutate(matches = team_seasons * 38)
+
+map_labels <- map_shots |>
+  count(press_style, name = "shots") |>
+  left_join(group_matches, by = "press_style") |>
+  mutate(label = sprintf("%s: %.1f opponent shots per match", press_style, shots / matches))
+
+map_shots <- map_shots |>
+  left_join(map_labels |> select(press_style, label, matches), by = "press_style")
+
+# Pitch markings for the attacked half (metres)
+pitch_lines <- tibble::tribble(
+  ~x,     ~xend,  ~y,    ~yend,
+  0,      68,     105,   105,     # goal line
+  0,      68,     52.5,  52.5,    # halfway line
+  0,      0,      52.5,  105,     # touchlines
+  68,     68,     52.5,  105,
+  13.84,  54.16,  88.5,  88.5,    # penalty box
+  13.84,  13.84,  88.5,  105,
+  54.16,  54.16,  88.5,  105,
+  24.84,  43.16,  99.5,  99.5,    # six-yard box
+  24.84,  24.84,  99.5,  105,
+  43.16,  43.16,  99.5,  105,
+  30.34,  37.66,  105.6, 105.6    # goal
+)
+
+ggplot(map_shots, aes(across_m, up_m)) +
+  geom_bin_2d(aes(weight = 1 / matches), binwidth = c(3, 3)) +
+  geom_segment(data = pitch_lines, aes(x = x, xend = xend, y = y, yend = yend),
+               inherit.aes = FALSE, colour = "grey30", linewidth = 0.4) +
+  facet_wrap(~ label) +
+  scale_fill_gradient(low = "#f3f6fa", high = "#08306b",
+                      name = "Shots per match\nfrom each square") +
+  coord_fixed(xlim = c(0, 68), ylim = c(60, 106), expand = FALSE) +
+  labs(
+    title    = "Where opponents shoot from: high press vs. low block",
+    subtitle = "Opponents attack upwards. Same pattern, but more shots against low-block teams.",
+    x = NULL, y = NULL,
+    caption  = "Source: Understat shot locations (worldfootballR_data); pressing groups = thirds of PPDA."
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(axis.text = element_blank(), panel.grid = element_blank(),
+        strip.text = element_text(face = "bold"),
+        plot.title.position = "plot", legend.position = "right",
+        plot.caption = element_text(size = 8, colour = "grey40"))
+```
+
+
+## Limitations
+
+PPDA and possession were strongly correlated (r = −0.79). Teams that pressed more aggressively also had more of the ball. This makes it difficult to separate how much of all shots allowed is effect because of pressing and how much of it is because of possession.
+
+Team strength could also explain part of the pattern. Stronger teams may press more aggressively, keep the ball more, and allow fewer shots. I left measures of team strength (for example wages) out of the models. Some of the relationship might reflect differences in team quality.
+
+PPDA only counts defensive actions in the opponent’s end and gives the same weight to tackles, interceptions, challenges, and fouls. Two teams with similar PPDA can still press in different ways.
+
+Finally, season averages can blur changes in pressing. A team might change its style after hiring a new manager or press differently when leading. SQ5 looks more closely at the role of game state.
+
+## Conclusion
+
+High-press teams allowed fewer shots and less npxG per match. They averaged 10.8 shots and 1.22 npxG allowed, while low-block teams averaged 14.2 shots and 1.60 npxG. Average shot quality and shot locations were similar in both groups.
+
+The relationship between pressing and shots allowed was no longer statistically significant after possession was considered. Possession could reflect a team’s playing style. It is more convincing that pressing helps teams win the ball back faster and gives opponents less time to attack.
+
+For the team’s broader question about tactics and xG, this shows that shot volume is one way defensive style is linked to the chances teams allow. A next step would be to use match-level data. The goal would be to track if teams allow fewer shots after regaining possession through pressing.
+
+## Contribution to the team model
+
+The code below writes the two pressing measures that this report contributes to the team's combined analysis (`sq4_features.csv`, one row per team-season).
+
+```{r}
+#| label: team-handoff
+# SQ4 — Step 5: handoff file for the team's combined model
+# Format agreed in the plan: 80 rows, season_end_year, team, then sq4_ features.
+# Only PRESSING measures go in (how the team plays) — not shots or xG allowed,
+# which are part of the outcome the combined model explains.
+
+sq4_features <- sq4_table |>
+  transmute(season_end_year,
+            team,
+            sq4_ppda                = round(ppda, 3),
+            sq4_att3rd_tackle_share = round(att3rd_tackle_share, 4)) |>
+  arrange(season_end_year, team)
+
+# Checks: right size, no gaps, team names match the shared loader
+stopifnot(
+  nrow(sq4_features) == 80,
+  !anyNA(sq4_features),
+  all(sq4_features$team %in% team_season$team),
+  !any(duplicated(sq4_features[c("season_end_year", "team")]))
+)
+
+dir.create("features", showWarnings = FALSE)
+write_csv(sq4_features, "features/sq4_features.csv")
+message("Saved features/sq4_features.csv (", nrow(sq4_features), " rows).")
+```
+
+## AI Usage Statement
+
+::: {.callout-note title="AI Usage Statement"}
+I used Claude to debug the R code for loading data, running the analysis. Claude also checked my text for factual accuracy and grammar. The text was reviewed and edited by the author, and the final conclusions are given by author too.
+:::
+
+## Data sources
+
+- Understat shot data and FBref (Opta) team statistics: cached files from the [worldfootballR_data](https://github.com/JaseZiv/worldfootballR_data) repository.
+- Understat match-level PPDA counts: [vaastav/Fantasy-Premier-League](https://github.com/vaastav/Fantasy-Premier-League) repository.
+- Original sites: [Understat](https://understat.com) and [FBref](https://fbref.com).
+- Shared data loader: written for STA 9750 Team 7 and used by all team members.
+
+
+

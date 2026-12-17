@@ -7,6 +7,7 @@ project:
     - mp02.qmd
     - mp03.qmd
     - mp04.qmd
+    - individual_report.qmd
 
 website:
   title: "STA 9750 Submission Material"
@@ -28,6 +29,8 @@ website:
         text: "MP03 · Where My People At"
       - href: mp04.qmd
         text: "MP04"
+      - href: individual_report.qmd
+        text: "Final Report · SQ4"
 
 format:
   html:
